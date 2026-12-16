@@ -39,6 +39,7 @@ namespace TwitchBotCore
         private StreamReader streamReader;
         private StreamWriter streamWriter;
         private bool startMessageSent;
+        private string loginFailureMessage;
         private bool disposedValue;
 
         /// <summary>
@@ -212,6 +213,7 @@ namespace TwitchBotCore
                 }
 
                 this.startMessageSent = false;
+                this.loginFailureMessage = null;
                 this.cancellation = new CancellationTokenSource();
                 CancellationToken token = this.cancellation.Token;
                 this.runTask = Task.Run(() => this.RunLoop(token));
@@ -370,16 +372,25 @@ namespace TwitchBotCore
                 reconnectDelay = TimeSpan.FromTicks(Math.Min(reconnectDelay.Ticks * 2, maxReconnectDelay.Ticks));
             }
 
+            bool stoppedByError = false;
             lock (this.stateLock)
             {
                 if (!token.IsCancellationRequested)
                 {
                     //認証失敗などで停止した場合
                     this.IsRunning = false;
+                    stoppedByError = true;
                 }
             }
 
             this.connected.TrySetResult(false);
+
+            if (stoppedByError)
+            {
+                //IsRunning = false にしてから通知する
+                this.SafeInvoke(() => this.OnError(this, new TwitchBotErrorEventArgs(
+                    this.loginFailureMessage ?? "Twitchチャットから切断されたためbotを停止しました", null, true)));
+            }
         }
 
         /// <summary>
@@ -471,7 +482,7 @@ namespace TwitchBotCore
                     case "NOTICE":
                         if (!this.IsConnected && IsLoginFailure(irc.Trailing))
                         {
-                            this.RaiseError("Twitchへのログインに失敗しました。IDとアクセストークン（chat:read / chat:edit スコープ）を確認してください: " + irc.Trailing, null);
+                            this.loginFailureMessage = "Twitchへのログインに失敗しました。IDとアクセストークン（chat:read / chat:edit スコープ）を確認してください。トークンの期限切れの可能性もあります。(" + irc.Trailing + ")";
                             return false;
                         }
 
@@ -751,10 +762,15 @@ namespace TwitchBotCore
     /// </summary>
     public class TwitchBotErrorEventArgs : EventArgs
     {
-        public TwitchBotErrorEventArgs(string message, Exception exception)
+        public TwitchBotErrorEventArgs(string message, Exception exception) : this(message, exception, false)
+        {
+        }
+
+        public TwitchBotErrorEventArgs(string message, Exception exception, bool isFatal)
         {
             this.Message = message;
             this.Exception = exception;
+            this.IsFatal = isFatal;
         }
 
         /// <summary>
@@ -766,6 +782,12 @@ namespace TwitchBotCore
         /// 原因となった例外（ない場合はnull）
         /// </summary>
         public Exception Exception { get; private set; }
+
+        /// <summary>
+        /// このエラーによりbotが停止したか否か（認証失敗など）
+        /// trueの場合 IsRunning は既に false になっています
+        /// </summary>
+        public bool IsFatal { get; private set; }
     }
 
     /// <summary>
